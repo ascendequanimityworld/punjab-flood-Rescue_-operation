@@ -1,0 +1,156 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Flood & Animal Rescue - Live Map (Punjab)</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+  <style>
+    body { margin:0; padding:0; font-family: Arial, Helvetica, sans-serif; }
+    #topbar { background:#2c7; padding:8px 12px; display:flex; gap:12px; align-items:center; }
+    #topbar a { color:#003; text-decoration:none; font-weight:600; }
+    #map { height: calc(100vh - 46px); }
+    .legend { background:white; padding:6px 8px; border-radius:6px; box-shadow:0 1px 4px rgba(0,0,0,0.2); }
+  </style>
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+</head>
+<body>
+  <div id="topbar">
+    <div style="font-weight:700">🌊 Punjab Flood & Animal Rescue — Live Map</div>
+    <div style="margin-left:auto">
+      <a id="reportLink" href="#" target="_blank">Report an emergency (Form)</a>
+    </div>
+  </div>
+
+  <div id="map"></div>
+
+  <script>
+  // ===== CONFIG =====
+  const DATA_URL = "https://script.google.com/macros/s/AKfycbzj5vUJnl-ZrHhiYIA5PVU-FXQpqMO18LfHJ7TEPWJ9APTAdR18fRLlkUYNsXcVbpS5zA/exec"; // <<— replace with your Apps Script Web App URL (exec)
+  const FORM_URL = "https://docs.google.com/spreadsheets/d/18P9YFt_Pmu4SRLFgME3ptUMwAQVpw5hLXROwZn3XYbQ/edit?resourcekey=&gid=1589025455#gid=1589025455"; // optional: link to your form
+  const AUTO_REFRESH_SECONDS = 60; // how often to refresh data (seconds)
+  // ==================
+
+  document.getElementById('reportLink').href = FORM_URL || '#';
+
+  // Initialize map
+  const map = L.map('map').setView([30.9, 75.8], 8); // Punjab center by default
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '© OpenStreetMap contributors'
+  }).addTo(map);
+
+  // Layer for markers so we can clear and re-add
+  let markersLayer = L.layerGroup().addTo(map);
+
+  // Helper: find coordinates field in a row object
+  function findCoordsFromRow(row) {
+    for (const k in row) {
+      const v = row[k];
+      if (typeof v === "string" && v.indexOf(",") !== -1) {
+        const parts = v.split(",");
+        if (parts.length >= 2) {
+          const lat = parseFloat(parts[0].trim());
+          const lng = parseFloat(parts[1].trim());
+          if (!isNaN(lat) && !isNaN(lng)) return {lat, lng, key: k};
+        }
+      }
+    }
+    return null;
+  }
+
+  // Helper: find field value by partial name (case-insensitive)
+  function findField(row, keywords) {
+    keywords = Array.isArray(keywords) ? keywords : [keywords];
+    for (const k in row) {
+      const lk = k.toLowerCase();
+      for (const kw of keywords) {
+        if (lk.indexOf(kw.toLowerCase()) !== -1) return row[k];
+      }
+    }
+    return "";
+  }
+
+  // Map urgency -> color
+  function urgencyColor(urg) {
+    if (!urg) return 'green';
+    const u = urg.toString().toLowerCase();
+    if (u.indexOf('high') !== -1 || u.indexOf('life') !== -1) return '#d62728'; // red
+    if (u.indexOf('medium') !== -1) return '#ff7f0e'; // orange
+    return '#2ca02c'; // green
+  }
+
+  function buildPopupHtml(row) {
+    // Build a small table of useful fields
+    const name = findField(row, ['name']);
+    const phone = findField(row, ['phone','mobile']);
+    const city = findField(row, ['city','village','district']);
+    const need = findField(row, ['need','type']);
+    const animal = findField(row, ['animal']);
+    const urgency = findField(row, ['urgency']);
+    const notes = findField(row, ['note','info','other']);
+
+    let html = '<div style="font-weight:700;margin-bottom:6px;">' + (need || 'Report') + '</div>';
+    if (name) html += '<div><b>Name:</b> ' + name + '</div>';
+    if (phone) html += '<div><b>Phone:</b> ' + phone + '</div>';
+    if (city) html += '<div><b>City:</b> ' + city + '</div>';
+    if (animal) html += '<div><b>Animal:</b> ' + animal + '</div>';
+    if (urgency) html += '<div><b>Urgency:</b> ' + urgency + '</div>';
+    if (notes) html += '<div style="margin-top:6px"><b>Notes:</b><br>' + notes + '</div>';
+    return html;
+  }
+
+  // Fetch data and display markers
+  async function fetchDataAndUpdate() {
+    try {
+      const res = await fetch(DATA_URL, {cache: "no-store"});
+      if (!res.ok) throw new Error('Network response not ok: ' + res.status);
+      const data = await res.json();
+
+      // Clear previous markers
+      markersLayer.clearLayers();
+
+      const bounds = [];
+      data.forEach(row => {
+        const coords = findCoordsFromRow(row);
+        if (!coords) return;
+        const lat = coords.lat, lng = coords.lng;
+
+        const urgency = findField(row, ['urgency']);
+        const color = urgencyColor(urgency);
+
+        const marker = L.circleMarker([lat, lng], {
+          radius: 8,
+          fillColor: color,
+          color: '#000',
+          weight: 0.8,
+          fillOpacity: 0.9
+        });
+
+        marker.bindPopup(buildPopupHtml(row));
+        markersLayer.addLayer(marker);
+        bounds.push([lat, lng]);
+      });
+
+      // Fit map only if we have markers
+      if (bounds.length) {
+        try {
+          map.fitBounds(bounds, {padding: [40, 40]});
+        } catch (e) {
+          // ignore
+        }
+      }
+
+      console.log('Map updated: ' + (data.length) + ' rows');
+    } catch (err) {
+      console.error('Fetch/update error', err);
+    }
+  }
+
+  // initial load
+  fetchDataAndUpdate();
+
+  // auto-refresh
+  setInterval(fetchDataAndUpdate, AUTO_REFRESH_SECONDS * 1000);
+  </script>
+</body>
+</html>
